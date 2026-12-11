@@ -5001,20 +5001,6 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                     if (buf.trackMovers) {
                         watchObject(object);
                     }
-                    // v2.75: a toggle orb that the ghost clicked can switch a group of objects
-                    // off; during a prediction, objects in that group are skipped after that
-                    if (object->m_objectType == GameObjectType::ToggleRing && !buf.skipPress && buf.orbClick &&
-                        object->m_targetGroupID > 0 && !buf.simUsed.contains(object)) {
-                        snapshotObject(object);
-                        int group = object->m_targetGroupID;
-                        for (int j = 0; j < objectCount; ++j) {
-                            auto* other = list[j];
-                            if (other && other->m_groupID == group && other != object) {
-                                buf.simDisabled.insert(other);
-                            }
-                        }
-                        continue;
-                    }
                     // v2.26: if orb timing is on and the ghost is clicking orbs, a touch on an
                     // orb isn't used straight away if it's still early in the orb: wait a few
                     // ticks so the ghost can hit a specific timing inside it (like Orbit's
@@ -5037,164 +5023,109 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
                             if (at == -1) {
                                 at = buf.simTick + buf.orbClickDelay;
                             }
-                            if (buf.simTick < at && at != -2) {
+                            if (at != -2 && buf.simTick < at) {
                                 continue;
+                            }
+                        }
+                        if (wantOrb && !buf.orbsUsed.contains(object) && !gameHolds(player)) {
+                            snapshotObject(object);
+                            bool& held = player == buf.ghost1 ? buf.auto1 : buf.auto2;
+                            if (!held) {
+                                player->pushButton(PlayerButton::Jump);
+                                held = true;
                             }
                         }
                     }
                     relevant.push_back(object);
                 }
-                continue;
             }
-            if (!buf.smart) {
-                continue;
-            }
-            if (bit & STOP_TYPES) {
+            else if (buf.smart && (bit & STOP_TYPES)) {
+                // v2.79: mode portals switch the ghost's mode when "Predict through portals"
+                // is on; if you're already inside the portal as the click happens, don't
+                // trigger it again
+                bool mode = buf.portalPredict && (bit & MODE_TYPES);
+                bool size = bit & SIZE_TYPES;
+                if (mode || size) {
+                    if (!haveRect) {
+                        ghostRect = player->getObjectRect();
+                        haveRect = true;
+                    }
+                    if (std::abs(static_cast<float>(object->m_positionX) - ghostRect.getMidX()) <= 120.f &&
+                        std::abs(static_cast<float>(object->m_positionY) - ghostRect.getMidY()) <= 120.f) {
+                        auto const& r = object->getObjectRect();
+                        if (r.intersectsRect(ghostRect)) {
+                            if (mode) {
+                                if (buf.simTick == 0 && buf.haveStartRects &&
+                                    (r.intersectsRect(buf.realRect1) || r.intersectsRect(buf.realRect2))) {
+                                    continue;
+                                }
+                                snapshotObject(object);
+                                setGhostMode(player, object->m_objectType);
+                                continue;
+                            }
+                            if (size && !buf.simUsed.contains(object)) {
+                                snapshotObject(object);
+                                float target = object->m_objectType == GameObjectType::MiniSizePortal ? 0.6f : 1.f;
+                                if (player->m_vehicleSize != target) {
+                                    player->m_vehicleSize = target;
+                                    player->updatePlayerScale();
+                                }
+                                continue;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if (!haveRect) {
                     ghostRect = player->getObjectRect();
                     haveRect = true;
                 }
-                float dx = static_cast<float>(object->m_positionX) - ghostRect.getMidX();
-                if (std::abs(dx) > 120.f) {
-                    continue;
+                if (std::abs(static_cast<float>(object->m_positionX) - ghostRect.getMidX()) <= 120.f &&
+                    std::abs(static_cast<float>(object->m_positionY) - ghostRect.getMidY()) <= 120.f &&
+                    object->getObjectRect().intersectsRect(ghostRect)) {
+                    buf.ghostHitPortal = true;
+                    break;
                 }
-                float dy = static_cast<float>(object->m_positionY) - ghostRect.getMidY();
-                if (std::abs(dy) > 120.f) {
-                    continue;
-                }
-                if (!object->getObjectRect().intersectsRect(ghostRect)) {
-                    continue;
-                }
-                // v2.79: mode portals with "Predict through portals" on: if you're already
-                // overlapping this portal right as the prediction starts, let you out of it
-                // instead of stopping; otherwise switch the ghost's mode and keep going
-                if (buf.portalPredict && (bit & MODE_TYPES)) {
-                    if (buf.haveStartRects && (object->getObjectRect().intersectsRect(buf.realRect1) ||
-                        object->getObjectRect().intersectsRect(buf.realRect2))) {
-                        continue;
+            }
+            else if (buf.smart) {
+                // v2.8: speed portals (id 200 / 201 / 202 / 203 / 1334)
+                float speed = speedPortalValue(object->m_objectID);
+                if (speed > 0.f && !buf.simUsed.contains(object)) {
+                    if (!haveRect) {
+                        ghostRect = player->getObjectRect();
+                        haveRect = true;
                     }
-                    if (!buf.simUsed.contains(object)) {
+                    if (std::abs(static_cast<float>(object->m_positionX) - ghostRect.getMidX()) <= 120.f &&
+                        std::abs(static_cast<float>(object->m_positionY) - ghostRect.getMidY()) <= 120.f &&
+                        object->getObjectRect().intersectsRect(ghostRect)) {
                         snapshotObject(object);
-                        setGhostMode(player, object->m_objectType);
+                        player->m_playerSpeed = speed;
                     }
-                    continue;
-                }
-                buf.ghostHitPortal = true;
-                return;
-            }
-            if (bit & SIZE_TYPES) {
-                if (!haveRect) {
-                    ghostRect = player->getObjectRect();
-                    haveRect = true;
-                }
-                float dx = static_cast<float>(object->m_positionX) - ghostRect.getMidX();
-                if (std::abs(dx) > 120.f) {
-                    continue;
-                }
-                float dy = static_cast<float>(object->m_positionY) - ghostRect.getMidY();
-                if (std::abs(dy) > 120.f) {
-                    continue;
-                }
-                if (object->getObjectRect().intersectsRect(ghostRect) && !buf.simUsed.contains(object)) {
-                    snapshotObject(object);
-                    player->togglePlayerScale(object->m_objectType == GameObjectType::MiniSizePortal, true);
-                }
-                continue;
-            }
-            if (object->m_objectType == GameObjectType::MirrorPortal) {
-                continue;
-            }
-            float spd = speedPortalValue(object->m_objectID);
-            if (spd > 0.f) {
-                if (!haveRect) {
-                    ghostRect = player->getObjectRect();
-                    haveRect = true;
-                }
-                float dx = static_cast<float>(object->m_positionX) - ghostRect.getMidX();
-                if (std::abs(dx) > 120.f) {
-                    continue;
-                }
-                float dy = static_cast<float>(object->m_positionY) - ghostRect.getMidY();
-                if (std::abs(dy) > 120.f) {
-                    continue;
-                }
-                if (object->getObjectRect().intersectsRect(ghostRect) && !buf.simUsed.contains(object)) {
-                    snapshotObject(object);
-                    player->m_playerSpeed = spd;
                 }
             }
         }
-        if (relevant.empty()) {
+        if (buf.ghostHitPortal) {
             return;
         }
         GJBaseGameLayer::collisionCheckObjects(player, &relevant, static_cast<int>(relevant.size()), dt);
     }
 
-    // Touching an orb in the game: during a simulation the ghost clicks it if `orbClick`
-    // is on (or if an earlier orb in this alignment run was already used, and this isn't
-    // the "press now" check on that same orb).
     void playerTouchedRing(PlayerObject* player, RingObject* ring) {
-        if (buf.simulating) {
-            if (!buf.smart || !isGhost(player)) {
-                return;
-            }
-            buf.touchedOrb = true;
-            if (buf.firstOrbTick < 0) {
-                buf.firstOrbTick = buf.simTick;
-            }
-            buf.lastOrbTick = buf.simTick;
-            if (buf.orbUsedTick >= 0 && buf.simTick > buf.orbUsedTick + 4) {
-                buf.laterOrbTouched = true;
-            }
-            if (buf.skipPress || buf.orbsUsed.contains(ring)) {
-                return;
-            }
-            bool clickIt = buf.orbClick || (buf.orbAfterFirst && buf.orbUsedTick >= 0 && !(buf.simTick == 0 && buf.orbUsedTick < 0));
-            if (!clickIt) {
-                return;
-            }
-            // v2.26: if orb timing is on, wait `orbClickDelay` ticks into the orb before clicking,
-            // so a specific timing inside the orb can be tested.
-            if (buf.orbTiming && buf.orbClickDelay > 0) {
-                int& at = player == buf.ghost1 ? buf.autoAt1 : buf.autoAt2;
-                if (at == -1) {
-                    at = buf.simTick + buf.orbClickDelay;
-                }
-                if (buf.simTick < at && at != -2) {
-                    return;
-                }
-            }
-            snapshotObject(ring);
-            bool already = player == buf.ghost1 ? buf.held1 : buf.held2;
-            if (!already) {
-                player->pushButton(PlayerButton::Jump);
-                (player == buf.ghost1 ? buf.auto1 : buf.auto2) = true;
-            }
-            GJBaseGameLayer::playerTouchedRing(player, ring);
-            // v2.43: only mark the orb used if it actually changed vertical velocity / gravity / dash
-            // (the game can refuse an orb even after playerTouchedRing).
-            if (!already) {
-                player->releaseButton(PlayerButton::Jump);
-                (player == buf.ghost1 ? buf.auto1 : buf.auto2) = false;
-            }
+        if (buf.simulating && !buf.smart) {
             return;
         }
         GJBaseGameLayer::playerTouchedRing(player, ring);
     }
 
-    // Gravity portals / pads / orbs: during a simulation only affect the ghost that
-    // actually touched them, and don't touch camera / screen-flip state.
     void flipGravity(PlayerObject* player, bool upsideDown, bool skipFlip) {
-        if (buf.simulating) {
-            if (buf.smart && isGhost(player)) {
-                player->flipGravity(upsideDown, true);
-            }
+        if (buf.simulating && !buf.smart) {
             return;
         }
         GJBaseGameLayer::flipGravity(player, upsideDown, skipFlip);
     }
 
-    // Event triggers / camera / audio events: skip during a simulation.
+    // Move triggers can shift level geometry, so let the real game trigger them
+    // while keeping ghost-initiated game events silent.
     void gameEventTriggered(GJGameEvent event, int controlID, int tag) {
         if (buf.simulating) {
             return;
@@ -5202,72 +5133,33 @@ class $modify(BufBaseGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::gameEventTriggered(event, controlID, tag);
     }
 
-    // Mode portals (ship, wave, etc.) switch the player's vehicle.
     void playerWillSwitchMode(PlayerObject* player, GameObject* portal) {
         if (buf.simulating) {
-            if (isGhost(player)) {
-                buf.ghostHitPortal = true;
-            }
             return;
         }
         GJBaseGameLayer::playerWillSwitchMode(player, portal);
     }
 
-    // Player inputs (mouse, touch, keyboard) all flow through here.
     void handleButton(bool down, int button, bool isPlayer1) {
         if (buf.simulating) {
-            return;
-        }
-        if (buf.injecting) {
             GJBaseGameLayer::handleButton(down, button, isPlayer1);
             return;
         }
-        // Jump only (button 1). Left/right (2 / 3) go straight through.
-        if (button != 1) {
-            GJBaseGameLayer::handleButton(down, button, isPlayer1);
-            return;
-        }
-        // v2.86: don't buffer inputs while a level is loading or tearing down
-        auto* layer = GameManager::get()->m_playLayer;
-        if (!layer || buf.owner != layer) {
-            GJBaseGameLayer::handleButton(down, button, isPlayer1);
-            return;
-        }
-        bool twoPlayer = layer->m_level && layer->m_level->m_twoPlayerMode;
-        bool p2Side = twoPlayer && !isPlayer1 && layer->m_gameState.m_isDualMode;
-        if (!p2Side) {
-            recordRealInput(down, m_player1);
-        }
-        if (intercept(this, down, isPlayer1)) {
-            if (!p2Side) {
-                benchInput(down);
+        // jump / hold button (1 = default input; also 0 in some older/custom setups)
+        if (button == 1 || button == 0) {
+            if (!buf.injecting) {
+                if (auto* layer = GameManager::get()->m_playLayer) {
+                    bool twoPlayer = layer->m_level && layer->m_level->m_twoPlayerMode;
+                    if (!twoPlayer || isPlayer1) {
+                        recordRealInput(down, layer->m_player1);
+                        benchInput(down);
+                    }
+                }
+                if (intercept(this, down, isPlayer1)) {
+                    return;
+                }
             }
-            return;
-        }
-        if (!p2Side) {
-            benchInput(down);
         }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
-    }
-
-    void toggleGroupTriggered(int group, bool toggle, gd::vector<int> const& remapKeys, int triggerID, double duration) {
-        if (buf.simulating) {
-            return;
-        }
-        GJBaseGameLayer::toggleGroupTriggered(group, toggle, remapKeys, triggerID, duration);
-    }
-
-    void spawnGroup(int group, bool ordered, double delay, gd::vector<int> const& remapKeys, int triggerID, int controlID) {
-        if (buf.simulating) {
-            return;
-        }
-        GJBaseGameLayer::spawnGroup(group, ordered, delay, remapKeys, triggerID, controlID);
-    }
-
-    void activateItemCompareTrigger(ItemTriggerGameObject* object, gd::vector<int> const& remapKeys) {
-        if (buf.simulating) {
-            return;
-        }
-        GJBaseGameLayer::activateItemCompareTrigger(object, remapKeys);
     }
 };
